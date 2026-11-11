@@ -1,0 +1,11 @@
+{
+  "tradingagents_cancel_job": "86c3529c00afeb70af6c49039a2b1b04d7a03e55e055e87560f96e3d9065445e",
+  "tradingagents_get_job": "30a1bed2845390e9bfdf9db794a99f148ee00be30b778f10d97ef7e344984bbe",
+  "tradingagents_get_report": "aee2240cb9f9d6f347ed9ab406398151f64aa970947aeca0d1462637780e3030",
+  "tradingagents_list_jobs": "5b5d8f084a2b5abf5d39847ea11383809b89f568791c22b240e1909ae481ec15",
+  "tradingagents_start_analysis": "d7123ae010f9b87c6f10e10a6e9a51cd2b722c51a5c31ad75e9126d80293c32e",
+  "tradingagents_start_backtest": "fe61c73cd3c47489f68ba3cad7d0b16e24ee393183deb76537acf7437839e331",
+  "tradingagents_start_settlement": "88d64606d43784dc4de0ba5a8f1c9e22d86dfaa852608b4834dfa953634f5555",
+  "tradingagents_status": "86d3189bbdcba27166fd2779335f0d70db8e7a4a4e1e86e193e3b58d06197b1c",
+  "tradingagents_wait_job": "6c59c2f471d2346513c610a4dda069b8a524d416b49c09d3436c5a971a2d57e0"
+}

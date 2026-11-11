@@ -1,0 +1,11 @@
+[
+  "tradingagents_cancel_job",
+  "tradingagents_get_job",
+  "tradingagents_get_report",
+  "tradingagents_list_jobs",
+  "tradingagents_start_analysis",
+  "tradingagents_start_backtest",
+  "tradingagents_start_settlement",
+  "tradingagents_status",
+  "tradingagents_wait_job"
+]

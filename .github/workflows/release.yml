@@ -1,0 +1,97 @@
+name: Build official TradingAgents stable plus independent nine-tool MCP
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "51 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: cloud9-tradingagents-mcp-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      version: ${{ steps.upstream.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Public privacy and exact nine-schema baseline
+        run: python3 tests/privacy.py
+      - id: upstream
+        name: Find latest stable upstream release without forking vendor code
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api repos/TauricResearch/TradingAgents/releases/latest --jq .tag_name)"
+          [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "version=${latest#v}" >> "$GITHUB_OUTPUT"
+          echo "OFFICIAL_TRADINGAGENTS_RELEASE=$latest"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build official upstream release from GitHub and independent MCP bridge
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          pull: true
+          load: true
+          platforms: linux/amd64
+          tags: local/cloud9-tradingagents-mcp:test
+          build-args: |
+            TRADINGAGENTS_RELEASE=${{ steps.upstream.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Real MCP nine-tool exact-schema HTTP E2E, no model calls or jobs
+        shell: bash
+        env:
+          OFFICIAL_VERSION: ${{ steps.upstream.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network none \
+            -e TRADINGAGENTS_DATA_DIR=/data \
+            -e MCP_ALLOWED_HOSTS=127.0.0.1:18770 \
+            -v "$PWD/tests:/contract:ro" \
+            --entrypoint sh local/cloud9-tradingagents-mcp:test /contract/live_canary.sh
+  publish:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: metadata
+        with:
+          images: ghcr.io/godsquantum/cloud9-tradingagents-mcp
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=upstream-${{ needs.tests.outputs.version }}
+            type=sha,prefix=sha-
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          pull: true
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            TRADINGAGENTS_RELEASE=${{ needs.tests.outputs.version }}
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: |
+            ${{ steps.metadata.outputs.labels }}
+            org.opencontainers.image.source=https://github.com/GodsQuantum/Cloud9-TradingAgents-MCP
+            org.opencontainers.image.title=Cloud9-TradingAgents-MCP
+            org.opencontainers.image.licenses=MIT
+            com.cloud9.upstream.source=https://github.com/TauricResearch/TradingAgents
+            com.cloud9.upstream.version=${{ needs.tests.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
