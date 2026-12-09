@@ -6,6 +6,7 @@ import asyncio
 import time
 import datetime as dt
 import inspect
+import fcntl
 import json
 import os
 import pathlib
@@ -37,8 +38,16 @@ signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 
 def _atomic_json(path: pathlib.Path, payload: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _load(path: pathlib.Path) -> dict[str, Any]:
@@ -66,26 +75,23 @@ def _pid_alive(pid: int | None) -> bool:
 
 
 def _refresh(job: dict[str, Any]) -> dict[str, Any]:
+    """Observe durable result files without rewriting job metadata on reads."""
+    job = dict(job)
     result = pathlib.Path(job.get("result_file") or "")
-    changed = False
     if result.is_file():
         try:
             payload = _load(result)
-            job["status"] = payload.get("status", "completed")
+            if (not isinstance(payload, dict) or payload.get("job_id") != job.get("job_id")
+                or payload.get("status") not in {"completed", "failed", "cancelled", "interrupted"}):
+                raise ValueError("unverified result identity/status")
+            job["status"] = payload["status"]
             job["finished_at"] = payload.get("finished_at")
-            changed = True
         except Exception:
             job["status"] = "unknown"
-            changed = True
     elif job.get("status") == "running" and not _pid_alive(job.get("pid")):
         job["status"] = "interrupted"
-        job["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-        changed = True
-    if changed:
-        try:
-            _atomic_json(_job_file(job["job_id"]), job)
-        except Exception:
-            pass
+        # This is an observation, not an actual completion timestamp.
+        job["finished_at"] = None
     return job
 
 
@@ -95,7 +101,11 @@ def _active_job() -> dict[str, Any] | None:
             j = _refresh(_load(fp))
         except Exception:
             continue
-        if j.get("status") == "running" and _pid_alive(j.get("pid")):
+        # A durable start intent without a confirmed terminal result is
+        # deliberately not a license to launch again after a crash.
+        if j.get("status") == "starting" or (
+            j.get("status") in {"running", "unknown"} and _pid_alive(j.get("pid"))
+        ):
             return j
     return None
 
@@ -119,7 +129,56 @@ def _valid_ticker(value: str) -> str:
     return value
 
 
+def _settlement_candidates(scope: str) -> dict[str, Any]:
+    from tradingagents.default_config import build_default_config
+    from tradingagents.memory.log import TradingMemoryLog
+
+    if scope not in {"general", "paperfund"}:
+        raise ValueError("invalid memory scope")
+    path = DATA / "memory" / ("paperfund_memory.md" if scope == "paperfund" else "trading_memory.md")
+    if path.is_symlink() or not path.parent.is_dir():
+        raise ValueError("unverified memory path")
+    today = dt.datetime.now(dt.timezone.utc).date()
+    holding_days = build_default_config().get("holding_period_days", 5)
+    if type(holding_days) is not int or not 1 <= holding_days <= 365:
+        raise ValueError("unverified holding period")
+    if path.exists():
+        if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError("unverified memory file")
+        before = path.read_bytes()
+        log = TradingMemoryLog({"memory_log_path": str(path)})
+        entries = log.load_entries()
+        blocks = sum(bool(x.strip()) for x in before.decode("utf-8").split(log._SEPARATOR))
+        if blocks != len(entries) or path.read_bytes() != before:
+            raise ValueError("memory changed or contains unparsed entries")
+    else:
+        entries = []
+        if path.exists():
+            raise ValueError("memory changed during inspection")
+    seen = set()
+    pending = 0
+    potentially_due = 0
+    for item in entries:
+        day = dt.date.fromisoformat(item["date"])
+        key = (item["date"], item["ticker"])
+        if day > today or key in seen or not item.get("decision") or type(item.get("pending")) is not bool:
+            raise ValueError("unverified decision identity")
+        seen.add(key)
+        if item["pending"]:
+            pending += 1
+            potentially_due += int((today - day).days >= holding_days + 1)
+    return {"memory_scope": scope, "entries": len(entries),
+            "pending": pending, "potentially_due": potentially_due,
+            "holding_period_days": holding_days, "market_maturity_verified": False}
+
+
 def _launch(kind: str, params: dict[str, Any]) -> dict[str, Any]:
+    with (JOBS / ".launch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _launch_locked(kind, params)
+
+
+def _launch_locked(kind: str, params: dict[str, Any]) -> dict[str, Any]:
     active = _active_job()
     if active:
         return {
@@ -128,6 +187,16 @@ def _launch(kind: str, params: dict[str, Any]) -> dict[str, Any]:
             "active_job_id": active.get("job_id"),
             "active_kind": active.get("kind"),
         }
+
+    # The settlement runner already checks exact traded sessions. The
+    # calendar lower bound is only a cheap proof that a session cannot yet
+    # have matured. Never equate age with actual market availability.
+    eligible = None
+    if kind == "settlement":
+        eligible = _settlement_candidates(params["memory_scope"])
+        if eligible["potentially_due"] == 0:
+            return {"accepted": False, "reason": "no eligible decisions",
+                    "kind": "settlement", "status": "no_work", **eligible}
 
     job_id = uuid.uuid4().hex
     root = JOBS / job_id
@@ -143,22 +212,29 @@ def _launch(kind: str, params: dict[str, Any]) -> dict[str, Any]:
     spec_file = root / "spec.json"
     _atomic_json(spec_file, spec)
 
-    log = open(root / "runner.log", "ab", buffering=0)
-    proc = subprocess.Popen(
-        [sys.executable, RUNNER, str(spec_file)],
-        stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        close_fds=True,
-    )
-    log.close()
-    job = {
-        **spec,
-        "status": "running",
-        "pid": proc.pid,
-        "started_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-    }
+    # Persist the intent before spawning. If the process or server dies
+    # between spawn and PID receipt, the same job remains reconcilable.
+    job = {**spec, "status": "starting", "pid": None,
+           "started_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    _atomic_json(root / "job.json", job)
+    try:
+        with open(root / "runner.log", "ab", buffering=0) as log:
+            proc = subprocess.Popen(
+                [sys.executable, RUNNER, str(spec_file)],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except OSError as exc:
+        _atomic_json(root / "result.json", {
+            "job_id": job_id, "status": "failed",
+            "error": "job launch failed: " + type(exc).__name__,
+            "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        raise
+    job.update(status="running", pid=proc.pid)
     _atomic_json(root / "job.json", job)
     return {
         "accepted": True,
@@ -166,6 +242,7 @@ def _launch(kind: str, params: dict[str, Any]) -> dict[str, Any]:
         "kind": kind,
         "status": "running",
         "poll_with": "tradingagents_get_job",
+        **(eligible or {}),
     }
 
 
@@ -327,13 +404,30 @@ def tradingagents_get_job(job_id: str) -> dict[str, Any]:
     fp = _job_file(job_id)
     if not fp.is_file():
         raise ValueError("job not found")
-    job = _refresh(_load(fp))
+    raw_job = _load(fp)
+    if raw_job.get("job_id") != job_id:
+        raise ValueError("unverified job identity")
+    if raw_job.get("result_file") != str(_job_dir(job_id) / "result.json"):
+        raise ValueError("unverified result path")
+    job = _refresh(raw_job)
     out = {k: job.get(k) for k in (
         "job_id", "kind", "status", "created_at", "started_at", "finished_at"
     )}
+    if job.get("kind") == "settlement":
+        # Bind the job to its immutable launch spec, not an arbitrary label.
+        spec = _load(_job_dir(job_id) / "spec.json")
+        scope = spec.get("params", {}).get("memory_scope")
+        if (scope not in {"general", "paperfund"} or spec.get("job_id") != job_id
+            or spec.get("kind") != "settlement" or job.get("params", {}).get("memory_scope") != scope
+            or job.get("result_file") != str(_job_dir(job_id) / "result.json")
+            or spec.get("result_file") != job.get("result_file")):
+            raise ValueError("unverified settlement scope")
+        out["memory_scope"] = scope
     result_file = pathlib.Path(job.get("result_file") or "")
     if result_file.is_file():
         result = _load(result_file)
+        if result.get("job_id") != job_id or job["status"] != result.get("status"):
+            raise ValueError("unverified terminal result")
         meta = {
             k: result.get(k) for k in (
                 "status", "signal", "ticker", "analysis_date", "asset_type", "depth",
@@ -341,6 +435,11 @@ def tradingagents_get_job(job_id: str) -> dict[str, Any]:
             ) if k in result
         }
         summary = result.get("summary")
+        if job.get("kind") == "settlement" and job["status"] == "completed":
+            if not isinstance(summary, dict) or any(type(summary.get(k)) is not int or summary[k] < 0
+                                                    for k in ("settled", "failed")):
+                raise ValueError("unverified settlement counters")
+            meta["settlement"] = {k: summary[k] for k in ("settled", "failed")}
         if isinstance(summary, dict) and isinstance(summary.get("final_trade_decision"), str):
             meta["decision_excerpt"] = summary["final_trade_decision"][:2000]
         if isinstance(result.get("backtest_summary"), str):
@@ -378,7 +477,7 @@ async def tradingagents_wait_job(
         # This existing tool validates the job ID and never starts new work.
         current = tradingagents_get_job(job_id)
         checks += 1
-        done = current.get("status") not in ("running", "queued", "pending")
+        done = current.get("status") not in ("running", "queued", "pending", "starting")
         remaining = deadline - time.monotonic()
         if done or remaining <= 0:
             return {

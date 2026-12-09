@@ -18,7 +18,7 @@
 - tradingagents_get_report、tradingagents_list_jobs：查看报告与历史任务。
 - tradingagents_cancel_job：取消计算任务，不涉及真实金融交易。
 
-GitHub Actions 验证九个工具的名称和完整输入参数 Schema 哈希、真实 MCP HTTP 握手及只读命令，构建成功才发布 GHCR 镜像。Docker 卷 /data 保存任务、报告和缓存，升级不会自动删除数据。仓库和镜像不包含任何个人密钥、私有域名或用户历史。
+GitHub Actions 验证九个工具的名称和完整输入参数 Schema 哈希、真实 MCP HTTP 握手及只读命令，兼容性构建成功才发布 GHCR 镜像。已验证的 Python 0.x 基线是 v0.7.1。TypeScript 1.x 尚未通过九工具接口验证；上游主版本变更时，继续验证兼容系列，并要求迁移审核、暂停滚动发布。Docker 卷 /data 保存任务、报告和缓存，升级不会自动删除数据。仓库和镜像不包含任何个人密钥、私有域名或用户历史。
 
 安装：克隆 https://github.com/GodsQuantum/Cloud9-TradingAgents-MCP，将 .env.example 复制为 .env，配置自己的私有 LLM 地址和模型，然后运行 docker compose -f compose.example.yaml up -d。MCP 地址：http://127.0.0.1:18770/mcp。请通过身份认证网关访问。
 
