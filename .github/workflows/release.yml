@@ -4,10 +4,11 @@ on:
     branches: [main]
   schedule:
     - cron: "51 5 * * 1"
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
-  packages: write
 concurrency:
   group: cloud9-tradingagents-mcp-${{ github.ref }}
   cancel-in-progress: false
@@ -17,21 +18,19 @@ jobs:
     timeout-minutes: 75
     outputs:
       version: ${{ steps.upstream.outputs.version }}
+      review_required: ${{ steps.upstream.outputs.review_required }}
     steps:
       - uses: actions/checkout@v4
       - name: Public privacy and exact nine-schema baseline
-        run: python3 tests/privacy.py
+        run: |
+          python3 tests/privacy.py
+          python3 -m unittest discover -s tests -p test_select_upstream.py
       - id: upstream
-        name: Find latest stable upstream release without forking vendor code
+        name: Resolve supported stable Python release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          latest="$(gh api repos/TauricResearch/TradingAgents/releases/latest --jq .tag_name)"
-          [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          echo "version=${latest#v}" >> "$GITHUB_OUTPUT"
-          echo "OFFICIAL_TRADINGAGENTS_RELEASE=$latest"
+        run: bash .github/scripts/select-upstream.sh TauricResearch/TradingAgents 0 v0.7.1
       - uses: docker/setup-buildx-action@v3
       - name: Build official upstream release from GitHub and independent MCP bridge
         uses: docker/build-push-action@v6
@@ -58,6 +57,10 @@ jobs:
             --entrypoint sh local/cloud9-tradingagents-mcp:test /contract/live_canary.sh
   publish:
     needs: tests
+    if: github.event_name != 'pull_request' && needs.tests.outputs.review_required == 'false'
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:

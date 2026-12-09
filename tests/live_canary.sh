@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+TRADINGAGENTS_TEST_SERVER=/app/server.py python -B /contract/test_settlement_contract.py
 python /app/server.py --host 127.0.0.1 --port 18770 --path /mcp >/tmp/server.log 2>&1 &
 pid=$!
 ok=no

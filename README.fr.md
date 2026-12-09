@@ -8,7 +8,7 @@
 
 ![Diagramme des neuf outils](docs/tools.svg)
 
-Le projet [TauricResearch/TradingAgents](https://github.com/TauricResearch/TradingAgents) fournit le moteur d'analyse, distribué en Apache-2.0. Le pont Cloud9 est un **MCP indépendant**, non un fork du moteur. Le conteneur installe la dernière release officielle stable depuis GitHub.
+Le projet [TauricResearch/TradingAgents](https://github.com/TauricResearch/TradingAgents) fournit le moteur d'analyse, distribué en Apache-2.0. Le pont Cloud9 est un **MCP indépendant**, non un fork du moteur. Le conteneur installe la dernière release officielle stable de la famille Python 0.x depuis GitHub. La référence qualifiée est v0.7.1. Le moteur TypeScript 1.x n'est pas encore compatible avec ce pont à neuf outils. Une nouvelle version majeure impose une revue de migration et bloque la publication rolling ; la CI continue de vérifier la famille compatible.
 
 ## Fonctionnalités Cloud9 conservées
 
